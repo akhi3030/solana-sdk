@@ -497,6 +497,8 @@ impl VoteStateV5 {
                 &self.accumulated_lamports,
             )
             && Self::bytes_are_zero(&self.padding)
+            && self.rank.get().is_none()
+            && self.rank_epoch.get().is_none()
     }
 }
 
@@ -2086,7 +2088,7 @@ mod tests {
     }
 
     #[test]
-    fn account_readers_accept_nullable_rank_fields() {
+    fn account_readers_require_max_rank_and_rank_epoch() {
         for epoch in [u64::MAX, 0, 42, u64::MAX - 1] {
             for rank in [u16::MAX, 0, 7, u16::MAX - 1] {
                 let mut storage = Aligned([0; VOTE_STATE_V5_SIZE + 8]);
@@ -2094,16 +2096,28 @@ mod tests {
                 sample(data);
                 put(data, offset_of!(VoteStateV5, rank_epoch), epoch);
                 put(data, offset_of!(VoteStateV5, rank), rank);
-                let state = VoteStateV5::from_account_data_ref(data).unwrap();
-                assert_eq!(
-                    state.rank_epoch.get(),
-                    (epoch != u64::MAX).then_some(NullableEpoch(epoch))
-                );
-                assert_eq!(
-                    state.rank.get(),
-                    (rank != u16::MAX).then_some(NullableRank(rank))
-                );
-                assert_state_round_trips(state);
+                if epoch == u64::MAX && rank == u16::MAX {
+                    let state = VoteStateV5::from_account_data_ref(data).unwrap();
+                    assert_eq!(state.rank_epoch.get(), None);
+                    assert_eq!(state.rank.get(), None);
+                    assert_state_round_trips(state);
+                } else {
+                    assert_eq!(
+                        VoteStateV5::from_account_data_ref(data),
+                        Err(InstructionError::InvalidAccountData),
+                        "shared: epoch {epoch}, rank {rank}"
+                    );
+                    assert_eq!(
+                        VoteStateV5::from_account_data_mut(data),
+                        Err(InstructionError::InvalidAccountData),
+                        "mutable: epoch {epoch}, rank {rank}"
+                    );
+                    assert_eq!(
+                        VoteStateV5::from_account_data_unaligned(data),
+                        Err(InstructionError::InvalidAccountData),
+                        "owned: epoch {epoch}, rank {rank}"
+                    );
+                }
             }
         }
     }

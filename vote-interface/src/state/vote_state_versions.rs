@@ -17,7 +17,7 @@ use {
 #[cfg_attr(
     feature = "stable-abi",
     frozen_abi(
-        abi_digest = "292pqhdmS6k7yrk5pUSQBpiQq1MLHb15pu6oM5WnWcug",
+        abi_digest = "4r6MQienR5KdZB1eZ6aXnUsUwApVS2Pfwz9vyu8zJWqE",
         abi_serializer = ["bincode", "wincode"]
     ),
     derive(StableAbi, StableAbiSample)
@@ -33,6 +33,8 @@ pub enum VoteStateVersions {
     V1_14_11(Box<VoteState1_14_11>),
     V3(Box<VoteStateV3>),
     V4(Box<VoteStateV4>),
+    // An empty v5 variant for compatibility.  This enum does not support v5.
+    V5,
 }
 
 impl VoteStateVersions {
@@ -73,8 +75,10 @@ impl VoteStateVersions {
 
             VoteStateVersions::V3(state) => Ok(*state),
 
-            // Cannot convert V4 to V3.
-            VoteStateVersions::V4(_) => Err(InstructionError::InvalidArgument),
+            // Cannot convert V4 or V5 to V3.
+            VoteStateVersions::V4(_) | VoteStateVersions::V5 => {
+                Err(InstructionError::InvalidArgument)
+            }
         }
     }
 
@@ -119,6 +123,8 @@ impl VoteStateVersions {
             }),
 
             VoteStateVersions::V4(state) => Ok(*state),
+            // Cannot convert V5 to V4.
+            VoteStateVersions::V5 => Err(InstructionError::InvalidArgument),
         }
     }
 
@@ -137,6 +143,9 @@ impl VoteStateVersions {
 
             // As per SIMD-0185, v4 is always initialized.
             VoteStateVersions::V4(_) => false,
+
+            // As per SIMD-0701, v5 is always initialized.
+            VoteStateVersions::V5 => false,
         }
     }
 

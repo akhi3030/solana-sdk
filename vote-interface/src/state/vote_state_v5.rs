@@ -557,8 +557,13 @@ impl Commission {
         Self(commission)
     }
 
-    /// Commissions above 100% do not make sense.
-    pub fn get(&self) -> u16 {
+    /// Returns the actual commission stored even if above 100%.
+    pub fn get_unclamped(&self) -> u16 {
+        self.0
+    }
+
+    /// Returns commission clamped to 100%.
+    pub fn get_clamped(&self) -> u16 {
         self.0.min(10_000)
     }
 }
@@ -1301,7 +1306,8 @@ mod tests {
                 state.block_revenue_commission_ref().bps[0],
             ] {
                 assert_eq!(commission, Commission::new(bps));
-                assert_eq!(commission.get(), bps.min(10_000));
+                assert_eq!(commission.get_clamped(), bps.min(10_000));
+                assert_eq!(commission.get_unclamped(), bps);
                 assert_eq!(wincode::serialize(&commission).unwrap(), bps.to_le_bytes());
             }
             for epoch in 0..MAX_COMMISSION_CHANGES as Epoch {
@@ -1390,7 +1396,8 @@ mod tests {
                 let expected: Vec<_> = values.iter().copied().map(Commission::new).collect();
                 assert_eq!(schedule.bps, expected);
                 for (commission, bps) in schedule.bps.iter().zip(values) {
-                    assert_eq!(commission.get(), bps.min(10_000));
+                    assert_eq!(commission.get_clamped(), bps.min(10_000));
+                    assert_eq!(commission.get_unclamped(), bps);
                 }
                 assert_eq!(&wincode::deserialize::<VoteStateV5>(buf).unwrap(), state);
                 VoteStateV5::from_account_data_mut(buf).unwrap();

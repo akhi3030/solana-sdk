@@ -226,7 +226,15 @@ pub enum VoteInstruction {
     ///   0. `[WRITE]` Vote account to be updated with the deposit
     ///   1. `[SIGNER, WRITE]` Source account for deposit funds
     ///   2. `[]` System program, used to transfer the deposit
-    DepositDelegatorRewards { deposit: u64 },
+    DepositDelegatorRewards {
+        deposit: u64,
+    },
+
+    UpdateLocation {
+        x: i32,
+        y: i32,
+        z: i32,
+    },
 }
 
 #[cfg(all(feature = "bincode", not(feature = "wincode")))]

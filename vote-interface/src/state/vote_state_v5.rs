@@ -97,30 +97,20 @@ impl VoteStateV5 {
     /// Returns a mutable view returning error if the memory is not aligned.
     ///
     /// WARN: this assumes that the state is valid.  Future accesses may panic if not.
-    pub fn from_account_data_unchecked_mut(
-        bytes: &mut [u8],
-    ) -> Result<&mut Self, InstructionError> {
-        Self::_from_account_data_mut(bytes, false)
+    pub fn from_account_data_mut(bytes: &mut [u8]) -> Result<&mut Self, InstructionError> {
+        Self::_from_account_data_mut(bytes)
     }
 
     /// Returns an immutable view returning error if the memory is not aligned.
     ///
     /// WARN: this assumes that the state is valid.  Future accesses may panic if not.
-    pub fn from_account_data_unchecked_ref(bytes: &[u8]) -> Result<&Self, InstructionError> {
-        Self::_from_account_data_ref(bytes, false)
-    }
-
-    /// Returns a mutable view returning error if the memory is not aligned or state is invalid.
-    pub fn from_account_data_mut(bytes: &mut [u8]) -> Result<&mut Self, InstructionError> {
-        Self::_from_account_data_mut(bytes, true)
-    }
-
-    /// Returns a immutable view returning error if the memory is not aligned or state is invalid.
     pub fn from_account_data_ref(bytes: &[u8]) -> Result<&Self, InstructionError> {
-        Self::_from_account_data_ref(bytes, true)
+        Self::_from_account_data_ref(bytes)
     }
 
     /// Returns an owned copy when the memory is not aligned.
+    ///
+    /// WARN: this assumes that the state is valid.  Future accesses may panic if not.
     pub fn from_account_data_unaligned(bytes: &[u8]) -> Result<Self, InstructionError> {
         if bytes.len() != VOTE_STATE_V5_SIZE {
             return Err(InstructionError::InvalidAccountData);
@@ -128,7 +118,19 @@ impl VoteStateV5 {
         let (prefix, tail) = bytes.split_at(size_of::<Self>());
         let state: VoteStateV5 =
             wincode::deserialize(prefix).map_err(|_| InstructionError::InvalidAccountData)?;
-        state.validate(tail).map(|()| state)
+        if cfg!(debug_assertions) {
+            state.validate(tail).unwrap();
+        }
+        Ok(state)
+    }
+
+    /// Validates the state.
+    pub fn validate(&self, zeroed: &[u8]) -> Result<(), InstructionError> {
+        if self.is_valid_prefix() && Self::bytes_are_zero(zeroed) {
+            Ok(())
+        } else {
+            Err(InstructionError::InvalidAccountData)
+        }
     }
 
     /// Writes the full state into `buf`.  `buf` need not be aligned.
@@ -142,41 +144,23 @@ impl VoteStateV5 {
         Ok(())
     }
 
-    fn _from_account_data_mut(
-        bytes: &mut [u8],
-        should_validate: bool,
-    ) -> Result<&mut Self, InstructionError> {
-        Self::_from_account_data_ref(bytes, should_validate)?;
+    fn _from_account_data_mut(bytes: &mut [u8]) -> Result<&mut Self, InstructionError> {
+        Self::_from_account_data_ref(bytes)?;
         ZeroCopy::from_bytes_mut(&mut bytes[..size_of::<Self>()])
             .map_err(|_| InstructionError::InvalidAccountData)
     }
 
-    fn _from_account_data_ref(
-        bytes: &[u8],
-        should_validate: bool,
-    ) -> Result<&Self, InstructionError> {
+    fn _from_account_data_ref(bytes: &[u8]) -> Result<&Self, InstructionError> {
         if bytes.len() != VOTE_STATE_V5_SIZE {
             return Err(InstructionError::InvalidAccountData);
         }
         let (prefix, tail) = bytes.split_at(size_of::<Self>());
         let state: &VoteStateV5 =
             ZeroCopy::from_bytes(prefix).map_err(|_| InstructionError::InvalidAccountData)?;
-        if should_validate {
-            state.validate(tail).map(|()| state)
-        } else {
-            if cfg!(debug_assertions) {
-                state.validate(tail).unwrap();
-            }
-            Ok(state)
+        if cfg!(debug_assertions) {
+            state.validate(tail).unwrap();
         }
-    }
-
-    fn validate(&self, zeroed: &[u8]) -> Result<(), InstructionError> {
-        if self.is_valid_prefix() && Self::bytes_are_zero(zeroed) {
-            Ok(())
-        } else {
-            Err(InstructionError::InvalidAccountData)
-        }
+        Ok(state)
     }
 }
 
@@ -871,6 +855,29 @@ mod tests {
         buf[off..off + size_of::<T>()].copy_from_slice(bytemuck::bytes_of(&v));
     }
 
+    fn assert_invalid_account_data(data: &mut [u8], context: &str) {
+        // Decode directly because the account readers assert validity
+        // in debug builds instead of returning validation errors.
+        let (prefix, tail) = data.split_at_mut(size_of::<VoteStateV5>());
+        assert_eq!(
+            VoteStateV5::from_bytes(prefix).unwrap().validate(tail),
+            Err(InstructionError::InvalidAccountData),
+            "{context}: shared state"
+        );
+        assert_eq!(
+            VoteStateV5::from_bytes_mut(prefix).unwrap().validate(tail),
+            Err(InstructionError::InvalidAccountData),
+            "{context}: mutable state"
+        );
+        assert_eq!(
+            wincode::deserialize::<VoteStateV5>(prefix)
+                .unwrap()
+                .validate(tail),
+            Err(InstructionError::InvalidAccountData),
+            "{context}: owned state"
+        );
+    }
+
     #[test]
     fn zero_bytes_checks_unaligned_words_and_remainders() {
         let tail_len = VOTE_STATE_V5_SIZE - size_of::<VoteStateV5>();
@@ -906,12 +913,15 @@ mod tests {
         let mut storage = Aligned([0xff; VOTE_STATE_V5_SIZE + 8]);
         let data = &mut storage.0[..VOTE_STATE_V5_SIZE];
         state.write_account_data(data).unwrap();
+        VoteStateV5::from_account_data_ref(data)
+            .unwrap()
+            .validate(&data[size_of::<VoteStateV5>()..])
+            .unwrap();
         assert_eq!(VoteStateV5::from_account_data_ref(data).unwrap(), state);
         assert_eq!(VoteStateV5::from_account_data_mut(data).unwrap(), state);
-        assert_eq!(
-            &VoteStateV5::from_account_data_unaligned(data).unwrap(),
-            state
-        );
+        let owned = VoteStateV5::from_account_data_unaligned(data).unwrap();
+        owned.validate(&data[size_of::<VoteStateV5>()..]).unwrap();
+        assert_eq!(&owned, state);
         let prefix = &data[..size_of::<VoteStateV5>()];
         assert_eq!(wincode::serialize(state).unwrap(), prefix);
         assert_eq!(
@@ -1251,6 +1261,7 @@ mod tests {
             // The full-account writer also writes the reserved zero tail.
             state.write_account_data(buf).unwrap();
             let decoded = VoteStateV5::from_account_data_unaligned(buf).unwrap();
+            decoded.validate(&buf[size_of::<VoteStateV5>()..]).unwrap();
             assert_eq!(decoded.pending_delegator_rewards, 1234);
             assert_eq!(decoded.latest_vote.get().unwrap().0, 5678);
             assert_eq!(decoded.last_timestamp.timestamp, -42);
@@ -1460,9 +1471,7 @@ mod tests {
                 sample(data);
                 put(data, len_offset, 2u32);
                 put(data, epochs_offset, epochs);
-                VoteStateV5::from_account_data_ref(data).unwrap_err();
-                VoteStateV5::from_account_data_mut(data).unwrap_err();
-                VoteStateV5::from_account_data_unaligned(data).unwrap_err();
+                assert_invalid_account_data(data, "non-increasing commission epochs");
             }
         }
     }
@@ -2036,6 +2045,7 @@ mod tests {
             let buf = &mut storage.0[offset..offset + VOTE_STATE_V5_SIZE];
             sample(buf);
             let mut state = VoteStateV5::from_account_data_unaligned(buf).unwrap();
+            state.validate(&buf[size_of::<VoteStateV5>()..]).unwrap();
             assert_eq!(state.discriminant, VOTE_STATE_V5_DISCRIMINANT);
             assert_eq!(state.pending_delegator_rewards, 999);
             assert_eq!(
@@ -2064,31 +2074,20 @@ mod tests {
     }
 
     #[test]
-    fn account_readers_validate_reserved_bytes() {
+    fn validation_rejects_nonzero_reserved_bytes() {
         let mut storage = Aligned([0; VOTE_STATE_V5_SIZE + 8]);
         let buf = &mut storage.0[..VOTE_STATE_V5_SIZE];
         sample(buf);
         // Cover both the reserved bytes inside the prefix and the external tail.
         for offset in offset_of!(VoteStateV5, padding)..VOTE_STATE_V5_SIZE {
             buf[offset] = 1;
-            assert!(
-                VoteStateV5::from_account_data_ref(buf).is_err(),
-                "shared: byte {offset}"
-            );
-            assert!(
-                VoteStateV5::from_account_data_mut(buf).is_err(),
-                "mutable: byte {offset}"
-            );
-            assert!(
-                VoteStateV5::from_account_data_unaligned(buf).is_err(),
-                "owned: byte {offset}"
-            );
+            assert_invalid_account_data(buf, &format!("nonzero reserved byte {offset}"));
             buf[offset] = 0;
         }
     }
 
     #[test]
-    fn account_readers_require_max_rank_and_rank_epoch() {
+    fn validation_requires_max_rank_and_rank_epoch() {
         for epoch in [u64::MAX, 0, 42, u64::MAX - 1] {
             for rank in [u16::MAX, 0, 7, u16::MAX - 1] {
                 let mut storage = Aligned([0; VOTE_STATE_V5_SIZE + 8]);
@@ -2102,28 +2101,14 @@ mod tests {
                     assert_eq!(state.rank.get(), None);
                     assert_state_round_trips(state);
                 } else {
-                    assert_eq!(
-                        VoteStateV5::from_account_data_ref(data),
-                        Err(InstructionError::InvalidAccountData),
-                        "shared: epoch {epoch}, rank {rank}"
-                    );
-                    assert_eq!(
-                        VoteStateV5::from_account_data_mut(data),
-                        Err(InstructionError::InvalidAccountData),
-                        "mutable: epoch {epoch}, rank {rank}"
-                    );
-                    assert_eq!(
-                        VoteStateV5::from_account_data_unaligned(data),
-                        Err(InstructionError::InvalidAccountData),
-                        "owned: epoch {epoch}, rank {rank}"
-                    );
+                    assert_invalid_account_data(data, &format!("epoch {epoch}, rank {rank}"));
                 }
             }
         }
     }
 
     #[test]
-    fn decoders_reject_invalid_account_data() {
+    fn validation_rejects_invalid_account_data() {
         let mut storage = Aligned([0; VOTE_STATE_V5_SIZE + 8]);
         let buf = &mut storage.0[..VOTE_STATE_V5_SIZE];
         type InvalidCase = (&'static str, fn(&mut [u8]));
@@ -2221,24 +2206,16 @@ mod tests {
             sample(buf);
             VoteStateV5::from_account_data_ref(buf).unwrap();
             mutate(buf);
-            assert!(
-                VoteStateV5::from_account_data_ref(buf).is_err(),
-                "{name}: shared account view"
-            );
-            assert!(
-                VoteStateV5::from_account_data_mut(buf).is_err(),
-                "{name}: mutable account view"
-            );
-            assert!(
-                VoteStateV5::from_account_data_unaligned(buf).is_err(),
-                "{name}: owned account"
-            );
+            assert_invalid_account_data(buf, name);
             // Validate the same malformed data at a misaligned address.
             let mut unaligned = Aligned([0; VOTE_STATE_V5_SIZE + 8]);
             unaligned.0[1..1 + VOTE_STATE_V5_SIZE].copy_from_slice(buf);
-            assert!(
-                VoteStateV5::from_account_data_unaligned(&unaligned.0[1..1 + VOTE_STATE_V5_SIZE])
-                    .is_err(),
+            let (prefix, tail) =
+                unaligned.0[1..1 + VOTE_STATE_V5_SIZE].split_at(size_of::<VoteStateV5>());
+            let state = wincode::deserialize::<VoteStateV5>(prefix).unwrap();
+            assert_eq!(
+                state.validate(tail),
+                Err(InstructionError::InvalidAccountData),
                 "{name}: misaligned owned account"
             );
         }
